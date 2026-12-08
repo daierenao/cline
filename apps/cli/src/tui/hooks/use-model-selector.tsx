@@ -44,6 +44,11 @@ import {
 	ThinkingLevelContent,
 } from "../components/model-selector/model-selector";
 import { resolveProviderSetupRoute } from "../views/onboarding/model";
+import {
+	discoverOpenAiCompatibleModelIds,
+	isOpenAiCompatibleProvider,
+	resolveModelPickerSource,
+} from "./openai-compatible-models";
 
 export interface OpenModelSelectorOptions {
 	onCancel?: () => Promise<void> | void;
@@ -77,55 +82,6 @@ async function refreshCurrentProviderModels(config: Config): Promise<void> {
 function clearReasoningConfig(config: Config): void {
 	config.thinking = false;
 	config.reasoningEffort = undefined;
-}
-
-function usesModelIdInput(providerId: string): boolean {
-	return providerId === "openai-compatible";
-}
-
-/**
- * Ask an OpenAI-compatible endpoint for its model list (`GET <baseUrl>/models`)
- * using the provider's stored API key and headers, mirroring the extension's
- * refreshOpenAiModels handler. Returns [] on any failure so callers fall back
- * to manual model-id entry.
- */
-async function fetchOpenAiCompatibleModelIds(
-	providerId: string,
-): Promise<string[]> {
-	try {
-		const manager = new ProviderSettingsManager();
-		const config = manager.getProviderConfig(providerId, {
-			includeKnownModels: false,
-		});
-		const baseUrl = config?.baseUrl?.trim().replace(/\/+$/, "");
-		if (!baseUrl || !URL.canParse(baseUrl)) return [];
-
-		const headers: Record<string, string> = { ...(config?.headers ?? {}) };
-		const apiKey = config?.apiKey?.trim();
-		if (
-			apiKey &&
-			!Object.keys(headers).some((h) => h.toLowerCase() === "authorization")
-		) {
-			headers.Authorization = `Bearer ${apiKey}`;
-		}
-
-		const response = await fetch(`${baseUrl}/models`, {
-			headers,
-			signal: AbortSignal.timeout(5_000),
-		});
-		if (!response.ok) return [];
-		const payload = (await response.json()) as { data?: unknown };
-		const list = Array.isArray(payload?.data) ? payload.data : [];
-		const ids = list
-			.map((model) => {
-				const id = (model as { id?: unknown } | null)?.id;
-				return typeof id === "string" ? id.trim() : "";
-			})
-			.filter(Boolean);
-		return [...new Set(ids)];
-	} catch {
-		return [];
-	}
 }
 
 function providerToExistingProviderOptions(input: {
@@ -354,24 +310,32 @@ export function useModelSelector(opts: {
 			);
 			let providerDisplayName = config.providerId;
 			let endpointModelOptions: ModelOption[] = [];
+			let usesEndpointDiscovery = false;
 
 			const refreshProviderContext = async () => {
 				modelOptions = buildModelOptions(
 					config.knownModels as Record<string, Llms.ModelInfo>,
 				);
 				providerDisplayName = await getProviderDisplayName(config.providerId);
+				const manager = new ProviderSettingsManager();
+				const providerMetadata = {
+					providerId: config.providerId,
+					settings: manager.getProviderSettings(config.providerId),
+					config: manager.getProviderConfig(config.providerId, {
+						includeKnownModels: false,
+					}),
+				};
 				// Free-text providers (openai-compatible) can still suggest model
 				// ids when their endpoint answers /models; otherwise they keep the
 				// manual input.
-				endpointModelOptions = usesModelIdInput(config.providerId)
-					? buildModelOptions(
-							Object.fromEntries(
-								(await fetchOpenAiCompatibleModelIds(config.providerId)).map(
-									(id) => [id, { id, name: id }],
-								),
-							),
-						)
-					: [];
+				usesEndpointDiscovery = isOpenAiCompatibleProvider(providerMetadata);
+				endpointModelOptions = buildModelOptions(
+					Object.fromEntries(
+						(await discoverOpenAiCompatibleModelIds(providerMetadata)).map(
+							(id) => [id, { id, name: id }],
+						),
+					),
+				);
 				if (endpointModelOptions.length > 0) {
 					modelOptions = endpointModelOptions;
 				}
@@ -411,8 +375,11 @@ export function useModelSelector(opts: {
 
 			while (pickingModel) {
 				if (
-					usesModelIdInput(config.providerId) &&
-					endpointModelOptions.length === 0
+					resolveModelPickerSource({
+						usesEndpointDiscovery,
+						endpointModelIdCount: endpointModelOptions.length,
+						catalogModelCount: modelOptions.length,
+					}) === "manual"
 				) {
 					const modelId = await dialog.choice<string>({
 						style: { maxHeight: termHeight - 2 },
