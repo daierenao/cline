@@ -29,6 +29,14 @@ function getClineApiEnvelopeError(parsed: unknown): string | undefined {
 	return typeof error === "string" && error.trim() ? error : undefined;
 }
 
+function createAccountRequestError(message: string, status?: number): Error {
+	const error = new Error(message) as Error & { status?: number };
+	if (status !== undefined) {
+		error.status = status;
+	}
+	return error;
+}
+
 function formatClineAccountRequestFailure(
 	status: number,
 	bodyText: string,
@@ -301,8 +309,9 @@ export class ClineAccountService {
 
 			if (response.status === 204 || input?.expectNoContent) {
 				if (!response.ok) {
-					throw new Error(
+					throw createAccountRequestError(
 						`Cline account request failed with status ${response.status}`,
+						response.status,
 					);
 				}
 				return undefined as T;
@@ -315,12 +324,13 @@ export class ClineAccountService {
 					parsed = JSON.parse(text);
 				} catch {
 					if (!response.ok) {
-						throw new Error(
+						throw createAccountRequestError(
 							formatClineAccountRequestFailure(
 								response.status,
 								text,
 								undefined,
 							),
+							response.status,
 						);
 					}
 					throw new Error("Cline account response was not valid JSON");
@@ -328,8 +338,9 @@ export class ClineAccountService {
 			}
 
 			if (!response.ok) {
-				throw new Error(
+				throw createAccountRequestError(
 					formatClineAccountRequestFailure(response.status, text, parsed),
+					response.status,
 				);
 			}
 
@@ -337,7 +348,10 @@ export class ClineAccountService {
 				const envelope = parsed as ClineApiEnvelope<T>;
 				if (typeof envelope.success === "boolean") {
 					if (!envelope.success) {
-						throw new Error(envelope.error || "Cline account request failed");
+						throw createAccountRequestError(
+							envelope.error || "Cline account request failed",
+							response.status,
+						);
 					}
 					return envelope.data as T;
 				}

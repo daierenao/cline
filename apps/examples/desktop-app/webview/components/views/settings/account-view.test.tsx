@@ -214,6 +214,24 @@ describe("AccountView signed-out state", () => {
 		expect(container.textContent).not.toContain("Beatrix");
 	});
 
+	it("treats a server re-authentication 401 as signed out instead of an error card", async () => {
+		invoke.mockImplementation(async () => {
+			throw new Error(
+				"Unauthorized: Please make sure you're using the latest version of Cline and re-authenticate your Cline account.",
+			);
+		});
+
+		await act(async () => {
+			root.render(<AccountView />);
+		});
+
+		await vi.waitFor(() => {
+			expect(container.textContent).toContain("Sign in to Cline");
+		});
+		expect(container.textContent).not.toContain("Unauthorized");
+		expect(container.textContent).not.toContain("Retry");
+	});
+
 	it("renders account data when the session is signed in", async () => {
 		invoke.mockImplementation(
 			async (_command: string, args?: Record<string, unknown>) => {

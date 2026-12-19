@@ -102,6 +102,11 @@ type GlobalSettingsResponse = {
 
 const PROVIDER_CATALOG_CACHE_TTL_MS = 60_000;
 
+// Cline and Cline Pass share one stored account under "cline". Signing out of
+// either must clear both rows immediately rather than waiting for the catalog
+// resync to reflect the shared credential removal.
+const CLINE_SHARED_AUTH_PROVIDER_IDS = new Set(["cline", "cline-pass"]);
+
 let providerCatalogCache: {
 	providers: Provider[];
 	fetchedAt: number;
@@ -270,6 +275,7 @@ export function SettingsView({
 				baseUrl?: string;
 				configValues?: ProviderSettingsUpdate["configValues"];
 			},
+			options?: { resync?: boolean },
 		): Promise<boolean> => {
 			try {
 				await desktopClient.invoke("save_provider_settings", {
@@ -283,8 +289,11 @@ export function SettingsView({
 				});
 				// Pick up sidecar-computed readiness (`configured`) for the
 				// just-saved settings so the Configured badge and count update
-				// without a remount.
-				void resyncProviderCatalog();
+				// without a remount. Callers that refresh in the background
+				// after the command resolves can skip the extra request.
+				if (options?.resync !== false) {
+					void resyncProviderCatalog();
+				}
 				return true;
 			} catch (error) {
 				const message = error instanceof Error ? error.message : String(error);
@@ -329,29 +338,44 @@ export function SettingsView({
 	const disconnectProvider = useCallback(
 		async (id: string) => {
 			catalogGenerationRef.current++;
+			// Show the signed-out state immediately: the persisted write can wait
+			// on the Hub, and confirmation must not block on a catalog refetch.
+			const sharedAuthIds = CLINE_SHARED_AUTH_PROVIDER_IDS.has(id)
+				? CLINE_SHARED_AUTH_PROVIDER_IDS
+				: null;
 			setProvidersWithCache((prev) =>
-				prev.map((p) =>
-					p.id === id
-						? {
-								...p,
-								enabled: false,
-								apiKey: undefined,
-								oauthAccessTokenPresent: false,
-							}
-						: p,
-				),
+				prev.map((p) => {
+					const isTarget = p.id === id;
+					const sharesClineAuth = sharedAuthIds?.has(p.id) === true;
+					if (!isTarget && !sharesClineAuth) return p;
+					return {
+						...p,
+						enabled: false,
+						configured: false,
+						apiKey: undefined,
+						oauthAccessTokenPresent: false,
+						...(p.configValues?.apiKey !== undefined
+							? { configValues: { ...p.configValues, apiKey: "" } }
+							: {}),
+					};
+				}),
 			);
-			const saved = await persistProviderSettings(id, { enabled: false });
+			const saved = await persistProviderSettings(
+				id,
+				{ enabled: false },
+				{ resync: false },
+			);
 			if (saved) {
 				// Disconnecting removes the persisted entry (and the sidecar drops
-				// a voice-input selection pointing at it); reload so the view and
-				// the chat microphone reflect the real on-disk state.
+				// a voice-input selection pointing at it); refresh silently so the
+				// view and the chat microphone reflect the real on-disk state
+				// without replacing the confirmation UI with a loading screen.
 				providerCatalogCache = null;
 				notifyVoiceInputSettingsChanged();
-				await loadProviderCatalog();
+				void resyncProviderCatalog();
 			}
 		},
-		[loadProviderCatalog, persistProviderSettings, setProvidersWithCache],
+		[persistProviderSettings, resyncProviderCatalog, setProvidersWithCache],
 	);
 
 	const updateProvider = useCallback(

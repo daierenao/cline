@@ -596,7 +596,7 @@ export function ProviderDetailContent({
 	onOAuthLogin?: () => void;
 	oauthLoginPending?: boolean;
 	onConnect?: () => void;
-	onDisconnect?: () => void;
+	onDisconnect?: () => void | Promise<void>;
 	variant?: "page" | "panel";
 }) {
 	const deviceUserCode = useOAuthUserCode(oauthLoginPending);
@@ -721,7 +721,10 @@ export function ProviderDetailContent({
 		onUpdate(updates);
 	};
 
-	const handleDisconnect = () => {
+	const [disconnecting, setDisconnecting] = useState(false);
+	const handleDisconnect = async () => {
+		if (disconnecting) return;
+		setDisconnecting(true);
 		// The persisted entry is being removed; clear the local drafts so
 		// stale secrets don't linger in the inputs.
 		setShownSecrets({});
@@ -733,7 +736,13 @@ export function ProviderDetailContent({
 				configValues: undefined,
 			}),
 		);
-		onDisconnect?.();
+		try {
+			await onDisconnect?.();
+		} catch {
+			// The settings view surfaces save failures; keep the panel usable.
+		} finally {
+			setDisconnecting(false);
+		}
 	};
 
 	const renderConfigFieldRow = (field: ProviderConfigField) => (
@@ -994,14 +1003,22 @@ export function ProviderDetailContent({
 					{connected && onDisconnect ? (
 						<Button
 							className="shrink-0"
-							onClick={handleDisconnect}
+							disabled={disconnecting}
+							onClick={() => void handleDisconnect()}
 							size="sm"
 							type="button"
 							variant="outline"
 						>
-							{authKind === "oauth" && oauthConnected
-								? "Sign out"
-								: "Disconnect"}
+							{disconnecting ? (
+								<Loader2 className="size-4 animate-spin" />
+							) : null}
+							{disconnecting
+								? authKind === "oauth" && oauthConnected
+									? "Signing out..."
+									: "Disconnecting..."
+								: authKind === "oauth" && oauthConnected
+									? "Sign out"
+									: "Disconnect"}
 						</Button>
 					) : null}
 				</div>

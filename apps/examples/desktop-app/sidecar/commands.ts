@@ -89,7 +89,10 @@ import {
 } from "@cline/shared/storage";
 import { z } from "zod";
 import packageJson from "../package.json";
-import { CLINE_ACCOUNT_NOT_AUTHENTICATED_RESULT } from "../webview/lib/cline-account-state";
+import {
+	CLINE_ACCOUNT_NOT_AUTHENTICATED_RESULT,
+	isClineAccountAuthError,
+} from "../webview/lib/cline-account-state";
 import {
 	assertClineProviderAvailable,
 	clineProviderCapabilities,
@@ -3015,10 +3018,23 @@ export async function handleCommand(
 				settings?.baseUrl?.trim() || getClineEnvironmentConfig().apiBaseUrl,
 			getAuthToken: async () => authToken,
 		});
-		const result = await executeClineAccountAction(
-			args as ClineAccountActionRequest,
-			accountService,
-		);
+		let result: unknown;
+		try {
+			result = await executeClineAccountAction(
+				args as ClineAccountActionRequest,
+				accountService,
+			);
+		} catch (error) {
+			// A persisted access token can look valid locally while the server
+			// has already revoked or expired it. Treat that as the signed-out
+			// state so the Account page can offer sign-in again instead of an
+			// error card whose Retry keeps failing with the same 401.
+			if (isClineAccountAuthError(error)) {
+				syncSignedOutAccountContext(ctx);
+				return CLINE_ACCOUNT_NOT_AUTHENTICATED_RESULT;
+			}
+			throw error;
+		}
 		if (operation === "switchAccount") {
 			await resetCloudSessionManager(ctx);
 			if (isCloudAgentsEnabled()) {
@@ -3282,7 +3298,10 @@ export async function handleCommand(
 			apiKey: typeof args?.api_key === "string" ? args.api_key : undefined,
 			baseUrl: typeof args?.base_url === "string" ? args.base_url : undefined,
 		});
-		if (clineCredentialsChanged) {
+		const disablesClineAccount =
+			saved.enabled === false &&
+			(saved.providerId === "cline" || saved.providerId === "cline-pass");
+		if (clineCredentialsChanged || disablesClineAccount) {
 			// Reset also notifies viewers; ordinary preference changes keep the view.
 			await resetCloudSessionManager(ctx);
 		}

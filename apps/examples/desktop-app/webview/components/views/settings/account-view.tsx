@@ -36,7 +36,10 @@ import { useAccount } from "@/contexts/account-context";
 import { useClineSignIn } from "@/hooks/use-cline-sign-in";
 import { useFeatureFlags } from "@/hooks/use-feature-flags";
 import { useOAuthUserCode } from "@/hooks/use-oauth-user-code";
-import { isClineAccountNotAuthenticatedResult } from "@/lib/cline-account-state";
+import {
+	isClineAccountAuthError,
+	isClineAccountNotAuthenticatedResult,
+} from "@/lib/cline-account-state";
 import { desktopClient, openExternalUrl } from "@/lib/desktop-client";
 import { buildModelPickerData } from "@/lib/featured-models";
 import {
@@ -66,18 +69,6 @@ function normalizeAccountViewError(error: unknown): Error {
 		);
 	}
 	return error instanceof Error ? error : new Error(message);
-}
-
-function isAccountAuthError(message: string): boolean {
-	// Only definitive signed-out signals belong here: matching broader
-	// substrings like "auth token" or "unauthorized" turns transient refresh
-	// failures and org-permission errors into a sign-in card with no retry.
-	const normalized = message.toLowerCase();
-	return (
-		normalized.includes("no cline account auth token found") ||
-		normalized.includes("requires re-authentication") ||
-		normalized.includes("failed with status 401")
-	);
 }
 
 // ---------------------------------------------------------------------------
@@ -313,7 +304,7 @@ export function AccountView() {
 		} catch (err) {
 			resetAccountData();
 			const message = normalizeAccountViewError(err).message;
-			if (isAccountAuthError(message)) {
+			if (isClineAccountAuthError(message)) {
 				setSignedOut(true);
 			} else {
 				setOverviewError(message);
@@ -416,6 +407,12 @@ export function AccountView() {
 		} catch (err) {
 			if (usageGenerationRef.current !== generation) return;
 			const message = normalizeAccountViewError(err).message;
+			if (isClineAccountAuthError(message)) {
+				resetAccountData();
+				setSignedOut(true);
+				setActiveTab("overview");
+				return;
+			}
 			setUsageError(message);
 		} finally {
 			if (usageGenerationRef.current === generation) {
@@ -454,6 +451,12 @@ export function AccountView() {
 			setBillingLoaded(true);
 		} catch (err) {
 			const message = normalizeAccountViewError(err).message;
+			if (isClineAccountAuthError(message)) {
+				resetAccountData();
+				setSignedOut(true);
+				setActiveTab("overview");
+				return;
+			}
 			setBillingError(message);
 		} finally {
 			setBillingLoading(false);
