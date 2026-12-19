@@ -362,6 +362,54 @@ describe("ProviderDetailContent auth flows", () => {
 		expect(onDisconnect).toHaveBeenCalledOnce();
 	});
 
+	it("shows a pending sign-out state and ignores duplicate clicks while disconnect is in flight", async () => {
+		let resolveDisconnect!: () => void;
+		const onDisconnect = vi.fn(
+			() =>
+				new Promise<void>((resolve) => {
+					resolveDisconnect = resolve;
+				}),
+		);
+		await act(async () => {
+			root.render(
+				<ProviderDetailContent
+					onBack={vi.fn()}
+					onDisconnect={onDisconnect}
+					onUpdate={vi.fn()}
+					provider={{
+						...signInProvider,
+						enabled: true,
+						oauthAccessTokenPresent: true,
+					}}
+				/>,
+			);
+		});
+
+		const signOut = Array.from(container.querySelectorAll("button")).find(
+			(button) => button.textContent === "Sign out",
+		);
+		await act(async () => signOut?.click());
+		expect(onDisconnect).toHaveBeenCalledOnce();
+
+		const pending = Array.from(container.querySelectorAll("button")).find(
+			(button) => button.textContent?.includes("Signing out"),
+		);
+		expect(pending).toBeDefined();
+		expect(pending?.disabled).toBe(true);
+		await act(async () => pending?.click());
+		expect(onDisconnect).toHaveBeenCalledOnce();
+
+		await act(async () => {
+			resolveDisconnect();
+		});
+		expect(container.textContent).toContain("Sign out");
+		expect(
+			Array.from(container.querySelectorAll("button")).find((button) =>
+				button.textContent?.includes("Signing out"),
+			),
+		).toBeUndefined();
+	});
+
 	it("offers connect and disconnect for API-key providers", async () => {
 		const onConnect = vi.fn();
 		await act(async () => {

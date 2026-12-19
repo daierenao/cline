@@ -309,6 +309,27 @@ describe("cline_account command auth states", () => {
 		expect(executeClineAccountActionMock).not.toHaveBeenCalled();
 	});
 
+	it("returns the typed signed-out result when the server rejects a persisted token with 401", async () => {
+		const { ctx } = createContext();
+		resolveProviderApiKeyMock.mockResolvedValue({ apiKey: "stale-token" });
+		getProviderSettingsMock.mockReturnValue({
+			auth: { accessToken: "stale-token", accountId: "acct-1" },
+		});
+		executeClineAccountActionMock.mockRejectedValue(
+			Object.assign(
+				new Error(
+					"Unauthorized: Please make sure you're using the latest version of Cline and re-authenticate your Cline account.",
+				),
+				{ status: 401 },
+			),
+		);
+
+		const result = await runClineAccountCommand(ctx);
+
+		expect(isClineAccountNotAuthenticatedResult(result)).toBe(true);
+		expect(ctx.telemetryUser?.accountId).toBeNull();
+	});
+
 	it("reports one auth refresh soft-failure event when the refresh fails and no fallback token exists", async () => {
 		const { ctx, capture } = createContext();
 		const refreshError = new Error(

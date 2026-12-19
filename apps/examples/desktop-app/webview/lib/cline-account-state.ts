@@ -32,3 +32,30 @@ export function isClineAccountNotAuthenticatedResult(
 		(value as ClineAccountNotAuthenticatedResult).signedIn === false
 	);
 }
+
+/**
+ * Whether an account-command failure means the stored Cline credentials are
+ * no longer accepted. Only definitive auth signals belong here: broader
+ * matches like "auth token" or "unauthorized" would turn transient refresh
+ * failures and organization-permission errors into a sign-out.
+ */
+export function isClineAccountAuthError(error: unknown): boolean {
+	if (
+		typeof error === "object" &&
+		error !== null &&
+		(error as { status?: unknown }).status === 401
+	) {
+		return true;
+	}
+	const message = error instanceof Error ? error.message : String(error);
+	const normalized = message.toLowerCase();
+	return (
+		normalized.includes("no cline account auth token found") ||
+		normalized.includes("requires re-authentication") ||
+		normalized.includes("failed with status 401") ||
+		normalized.includes("re-authenticate your cline account") ||
+		normalized.includes(
+			"please make sure you're using the latest version of cline",
+		)
+	);
+}
