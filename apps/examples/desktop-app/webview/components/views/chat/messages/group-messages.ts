@@ -140,6 +140,12 @@ export type CollapseWorkOptions = {
 	 * its rows as they stream in.
 	 */
 	collapseTrailingRun: boolean;
+	/**
+	 * Whether working rows (thinking traces, tool calls, and intermediate
+	 * narration) are shown at all. Pass false for a compact transcript that
+	 * keeps only prompts, answers, errors, and deliverables. Defaults to true.
+	 */
+	showActivity?: boolean;
 };
 
 /**
@@ -205,6 +211,46 @@ function isSubmitAndExitMessage(message: ChatMessage): boolean {
 	return toolName?.toLowerCase() === "submit_and_exit";
 }
 
+/**
+ * Tool rows that are outcomes rather than working detail: published files
+ * the user still needs to open (errored or not yet reported) and UX
+ * verification reports. Compact transcripts keep these visible.
+ */
+function isToolOutputDeliverable(
+	message: ChatMessage,
+	reportedArtifacts: ReportedArtifacts,
+): boolean {
+	const files = getPublishedArtifacts(message);
+	const reportedIds = message.sessionId
+		? reportedArtifacts.get(message.sessionId)
+		: undefined;
+	return Boolean(
+		files?.some((file) => file.error || !reportedIds?.has(file.artifactId)) ||
+			isUxVerificationMessage(message),
+	);
+}
+
+function isCompactToolDeliverable(
+	message: ChatMessage,
+	reportedArtifacts: ReportedArtifacts,
+): boolean {
+	if (isSubmitAndExitMessage(message)) return true;
+	if (isToolOutputDeliverable(message, reportedArtifacts)) return true;
+	// A failed tool call is an outcome too — keep it so the user can see why
+	// the run stopped instead of hiding the failure with the working rows.
+	return parseToolPayload(message.content)?.isError === true;
+}
+
+/** The assistant message compact mode keeps as the turn's answer. */
+function isAssistantAnswerMessage(message: ChatMessage): boolean {
+	return (
+		message.role === "assistant" &&
+		(Boolean(message.content.trim()) ||
+			Boolean(message.images?.length) ||
+			Boolean(message.media?.length))
+	);
+}
+
 function firstMessageId(item: ChatRenderItem): string | undefined {
 	if (item.type === "tools") return item.messages[0]?.id;
 	if (item.type === "message") {
@@ -224,7 +270,7 @@ function firstMessageId(item: ChatRenderItem): string | undefined {
  */
 export function collapseCompletedWork(
 	items: ChatRenderItem[],
-	{ collapseTrailingRun }: CollapseWorkOptions,
+	{ collapseTrailingRun, showActivity = true }: CollapseWorkOptions,
 ): ChatRenderItem[] {
 	const out: ChatRenderItem[] = [];
 	let span: ChatRenderItem[] = [];
@@ -232,11 +278,52 @@ export function collapseCompletedWork(
 	// that message so the label reflects the whole run, not just row deltas.
 	let runStartTimestamp: number | undefined;
 
+	// Compact mode: drop the working rows (reasoning, tool calls, intermediate
+	// narration) while keeping the turn's final answer, deliverables, and failed
+	// tool calls so the transcript reads as prompts and answers.
+	const flushCompactSpan = (reportedArtifacts: ReportedArtifacts) => {
+		let answerIndex = -1;
+		for (let index = span.length - 1; index >= 0; index--) {
+			const item = span[index];
+			if (item?.type === "message" && isAssistantAnswerMessage(item.message)) {
+				answerIndex = index;
+				break;
+			}
+		}
+		const visible: ChatRenderItem[] = [];
+		for (let index = 0; index < span.length; index++) {
+			const item = span[index];
+			if (!item) continue;
+			if (item.type === "tools") {
+				const messages = item.messages.filter((message) =>
+					isCompactToolDeliverable(message, reportedArtifacts),
+				);
+				if (messages.length > 0) {
+					visible.push({
+						type: "tools",
+						messages,
+						...(reportedArtifacts.size > 0 ? { reportedArtifacts } : {}),
+					});
+				}
+				continue;
+			}
+			if (index === answerIndex) {
+				visible.push(item);
+			}
+		}
+		out.push(...visible);
+		span = [];
+	};
+
 	const flushSpan = (
 		reportedArtifacts: ReportedArtifacts,
 		hasNextTurn: boolean,
 	) => {
 		if (span.length === 0) return;
+		if (!showActivity) {
+			flushCompactSpan(reportedArtifacts);
+			return;
+		}
 		// "Done" means the run ended on its deliverable: assistant text not
 		// followed by more tool calls, or a submit_and_exit call carrying the
 		// run's final report. That item is the run's answer and stays visible
@@ -340,16 +427,7 @@ export function collapseCompletedWork(
 				}
 				const messages: ChatMessage[] = [];
 				for (const message of item.messages) {
-					const files = getPublishedArtifacts(message);
-					const reportedIds = message.sessionId
-						? reportedArtifacts.get(message.sessionId)
-						: undefined;
-					if (
-						files?.some(
-							(file) => file.error || !reportedIds?.has(file.artifactId),
-						) ||
-						isUxVerificationMessage(message)
-					) {
+					if (isToolOutputDeliverable(message, reportedArtifacts)) {
 						deliverables.push(message);
 					} else {
 						messages.push(message);

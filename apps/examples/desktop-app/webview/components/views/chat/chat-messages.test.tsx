@@ -3,6 +3,10 @@
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+	CHAT_ACTIVITY_STORAGE_KEY,
+	setShowChatActivity,
+} from "@/lib/chat-activity-preference";
 import type { ChatMessage } from "@/lib/chat-schema";
 import { CLINE_PROVIDER_REMOVED_MESSAGE } from "@/lib/cline-provider-stage";
 import { MAX_LIVE_COMMAND_OUTPUT_CHARS } from "@/lib/command-output";
@@ -2743,5 +2747,102 @@ describe("ChatMessages last turn receipt", () => {
 			status: "running",
 		});
 		expect(receipts()).toHaveLength(0);
+	});
+});
+
+describe("ChatMessages compact transcript", () => {
+	const user = {
+		id: "user-1",
+		sessionId: "session-1",
+		role: "user" as const,
+		content: "Fix the bug",
+		createdAt: 1_000,
+	};
+	const searchTool = {
+		id: "tool-1",
+		sessionId: "session-1",
+		role: "tool" as const,
+		content: JSON.stringify({
+			toolName: "search",
+			input: { query: "bug" },
+			result: { matches: [] },
+		}),
+		createdAt: 2_000,
+	};
+	const answer = {
+		id: "answer-1",
+		sessionId: "session-1",
+		role: "assistant" as const,
+		content: "Final answer.",
+		createdAt: 4_000,
+	};
+
+	beforeEach(() => {
+		if (typeof window.localStorage.setItem !== "function") {
+			Object.defineProperty(window, "localStorage", {
+				configurable: true,
+				value: window.sessionStorage,
+			});
+		}
+	});
+
+	afterEach(() => {
+		window.localStorage.removeItem(CHAT_ACTIVITY_STORAGE_KEY);
+	});
+
+	it("hides working rows and reasoning when agent activity is turned off", async () => {
+		window.localStorage.setItem(CHAT_ACTIVITY_STORAGE_KEY, "1");
+		await renderMessages([
+			user,
+			searchTool,
+			{
+				id: "reasoning-1",
+				sessionId: "session-1",
+				role: "assistant",
+				content: "",
+				reasoning: "private thinking",
+				createdAt: 3_000,
+			},
+			answer,
+		]);
+
+		expect(container.querySelector(".cline-chat-work")).not.toBeNull();
+		expect(container.querySelector(".cline-chat-reasoning")).not.toBeNull();
+		expect(container.textContent).toContain("Final answer.");
+
+		await act(async () => {
+			setShowChatActivity(false);
+		});
+
+		expect(container.querySelector(".cline-chat-work")).toBeNull();
+		expect(container.querySelector(".cline-chat-reasoning")).toBeNull();
+		expect(container.querySelector(".cline-chat-tool")).toBeNull();
+		expect(container.textContent).toContain("Fix the bug");
+		expect(container.textContent).toContain("Final answer.");
+		expect(container.textContent).not.toContain("private thinking");
+	});
+
+	it("keeps the activity indicator while a tool runs in compact mode", async () => {
+		window.localStorage.setItem(CHAT_ACTIVITY_STORAGE_KEY, "0");
+		await renderMessages(
+			[
+				user,
+				{
+					id: "tool-running",
+					sessionId: "session-1",
+					role: "tool",
+					content: JSON.stringify({
+						toolName: "run_commands",
+						input: { commands: ["bun test"] },
+						result: null,
+					}),
+					createdAt: 2_000,
+				},
+			],
+			{ status: "running" },
+		);
+
+		expect(container.querySelector(".cline-chat-tool")).toBeNull();
+		expect(container.textContent).toContain("Thinking...");
 	});
 });

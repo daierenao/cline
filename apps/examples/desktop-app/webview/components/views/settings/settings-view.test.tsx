@@ -7,6 +7,7 @@ import {
 	APP_FONT_SIZE_STORAGE_KEY,
 	applyAppZoomAction,
 } from "@/lib/app-font-size";
+import { CHAT_ACTIVITY_STORAGE_KEY } from "@/lib/chat-activity-preference";
 import { SettingsView } from "./settings-view";
 
 const { invoke } = vi.hoisted(() => ({ invoke: vi.fn() }));
@@ -112,6 +113,40 @@ describe("SettingsView font size", () => {
 		expect(container.textContent).toContain("20px");
 		expect(updatedSlider?.getAttribute("aria-valuenow")).toBe("20");
 		expect(increaseButton?.disabled).toBe(true);
+	});
+});
+
+describe("SettingsView agent activity", () => {
+	it("persists the agent activity toggle from the General settings controls", async () => {
+		await act(async () => {
+			root.render(
+				<SettingsView
+					onExportDiagnostics={vi.fn()}
+					onNavigateSection={vi.fn()}
+					section="General"
+				/>,
+			);
+		});
+
+		const toggle = container.querySelector<HTMLInputElement>(
+			'input[role="switch"][aria-label="Show agent activity"]',
+		);
+		expect(toggle).not.toBeNull();
+		expect(toggle?.checked).toBe(true);
+
+		await act(async () => {
+			toggle?.click();
+		});
+
+		expect(window.localStorage.getItem(CHAT_ACTIVITY_STORAGE_KEY)).toBe("0");
+		expect(toggle?.checked).toBe(false);
+
+		await act(async () => {
+			toggle?.click();
+		});
+
+		expect(window.localStorage.getItem(CHAT_ACTIVITY_STORAGE_KEY)).toBe("1");
+		expect(toggle?.checked).toBe(true);
 	});
 });
 

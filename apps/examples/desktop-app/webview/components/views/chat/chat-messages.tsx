@@ -23,6 +23,7 @@ import {
 } from "@/components/ui/alert-dialog";
 import { Button } from "@/components/ui/button";
 import { useFeatureFlags } from "@/hooks/use-feature-flags";
+import { useShowChatActivity } from "@/hooks/use-show-chat-activity";
 import { toast } from "@/hooks/use-toast";
 import type {
 	ChatMessage,
@@ -143,6 +144,7 @@ function ChatMessagesImpl({
 	onReviewLastTurn,
 }: ChatMessagesProps) {
 	const { canPurchase } = useFeatureFlags().capabilities;
+	const { showChatActivity } = useShowChatActivity();
 	const hasMessages = messages.length > 0;
 	// Scanned from the tail without copying: this component re-renders on
 	// every stream flush, so a reversed array clone per render would churn
@@ -181,15 +183,34 @@ function ChatMessagesImpl({
 					lastErrorMessage.meta?.providerId,
 					lastErrorMessage.meta?.providerAuth,
 				));
+	// In compact mode tool rows are hidden, so a running tool must not suppress
+	// the activity indicator — the indicator is the only live feedback left.
 	const lastToolInProgress = useMemo(
 		() =>
+			showChatActivity &&
 			lastConversationMessage?.role === "tool" &&
 			buildToolPresentation(lastConversationMessage).inProgress,
-		[lastConversationMessage],
+		[lastConversationMessage, showChatActivity],
 	);
+	// A streaming reasoning-only message has no visible row in compact mode, so
+	// it does not count as arrived output; the indicator keeps its place.
+	const showStreamingOutput = useMemo(() => {
+		if (!streamingMessageId) return false;
+		if (showChatActivity) return true;
+		const streamingMessage = messages.findLast(
+			(message) => message.id === streamingMessageId,
+		);
+		return Boolean(
+			streamingMessage &&
+				streamingMessage.role === "assistant" &&
+				(streamingMessage.content.trim() ||
+					streamingMessage.images?.length ||
+					streamingMessage.media?.length),
+		);
+	}, [messages, showChatActivity, streamingMessageId]);
 	const isAwaitingFirstOutput =
 		status === "running" &&
-		!streamingMessageId &&
+		!showStreamingOutput &&
 		!lastToolInProgress &&
 		pendingToolApprovals.length === 0 &&
 		pendingAskQuestions.length === 0;
@@ -247,8 +268,9 @@ function ChatMessagesImpl({
 		() =>
 			collapseCompletedWork(groupChatMessages(messages), {
 				collapseTrailingRun,
+				showActivity: showChatActivity,
 			}),
-		[messages, collapseTrailingRun],
+		[messages, collapseTrailingRun, showChatActivity],
 	);
 	const isRunActive =
 		!isHistoryPreview &&
@@ -517,6 +539,13 @@ function ChatMessagesImpl({
 
 	const getReasoningProps = useCallback(
 		(reasoningMessages: ChatMessage[]) => {
+			if (!showChatActivity) {
+				return {
+					reasoningContent: "",
+					reasoningRedacted: false,
+					thoughtDurationMilliseconds: undefined,
+				};
+			}
 			const firstReasoningMessage = reasoningMessages[0];
 			const lastReasoningMessage = reasoningMessages.at(-1);
 			return {
@@ -536,7 +565,7 @@ function ChatMessagesImpl({
 						: undefined,
 			};
 		},
-		[previousTimestampByMessage],
+		[previousTimestampByMessage, showChatActivity],
 	);
 
 	const handleForkSession = useCallback(
@@ -626,7 +655,10 @@ function ChatMessagesImpl({
 													child.message.role === "assistant" &&
 													lastConversationMessage === child.message
 												}
-												isStreaming={streamingMessageId === child.message.id}
+												isStreaming={
+													showStreamingOutput &&
+													streamingMessageId === child.message.id
+												}
 												key={child.message.id}
 												message={child.message}
 												onCopyMessage={handleCopyMessage}
@@ -698,7 +730,10 @@ function ChatMessagesImpl({
 													message.role === "assistant" &&
 													lastConversationMessage === message
 												}
-												isStreaming={streamingMessageId === message.id}
+												isStreaming={
+													showStreamingOutput &&
+													streamingMessageId === message.id
+												}
 												key={message.id}
 												message={message}
 												runCount={userRunCountByMessage.get(message)}

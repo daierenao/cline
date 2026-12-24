@@ -697,6 +697,136 @@ describe("collapseCompletedWork", () => {
 	});
 });
 
+describe("collapseCompletedWork compact mode", () => {
+	function makeTool(
+		id: string,
+		createdAt: number,
+		payload: Record<string, unknown> = {
+			toolName: "search",
+			input: {},
+			result: {},
+		},
+	): ChatMessage {
+		return makeMessage({
+			id,
+			role: "tool",
+			content: JSON.stringify(payload),
+			createdAt,
+		});
+	}
+
+	function collapseCompact(messages: ChatMessage[]): ChatRenderItem[] {
+		return collapseCompletedWork(groupChatMessages(messages), {
+			collapseTrailingRun: true,
+			showActivity: false,
+		});
+	}
+
+	it("keeps prompts, final answers, and deliverables while hiding working rows", () => {
+		const publish = makeTool("publish", 3_000, {
+			toolName: "publish_artifacts",
+			result: { files: [{ path: "/tmp/frame.png", artifactId: "frame" }] },
+		});
+		const failed = makeTool("failed", 4_000, {
+			toolName: "run_commands",
+			input: { commands: ["bun test"] },
+			result: { error: "exit code 1" },
+			isError: true,
+		});
+		const items = collapseCompact([
+			makeMessage({ id: "u1", role: "user", content: "go", createdAt: 1_000 }),
+			makeMessage({
+				id: "r1",
+				reasoning: "private plan",
+				createdAt: 1_500,
+			}),
+			makeTool("t1", 2_000),
+			makeMessage({
+				id: "narration",
+				content: "Looking into it.",
+				createdAt: 2_500,
+			}),
+			publish,
+			failed,
+			makeMessage({ id: "answer", content: "All done.", createdAt: 5_000 }),
+		]);
+
+		expect(items.map((item) => item.type)).toEqual([
+			"message",
+			"tools",
+			"message",
+		]);
+		expect(items[0]?.type === "message" && items[0].message.content).toBe("go");
+		const deliverables = items[1];
+		expect(
+			deliverables?.type === "tools"
+				? deliverables.messages.map((message) => message.id)
+				: [],
+		).toEqual(["publish", "failed"]);
+		expect(items[2]?.type === "message" && items[2].message.content).toBe(
+			"All done.",
+		);
+		expect(containerHasReasoning(items)).toBe(false);
+	});
+
+	it("keeps the latest answer during a live run and drops its working steps", () => {
+		const items = collapseCompact([
+			makeMessage({ id: "u1", role: "user", content: "go", createdAt: 1_000 }),
+			makeTool("t1", 2_000),
+			makeMessage({
+				id: "step",
+				content: "Step one.",
+				createdAt: 3_000,
+			}),
+			makeTool("t2", 4_000),
+			makeMessage({
+				id: "streaming",
+				content: "Still working",
+				createdAt: 5_000,
+			}),
+		]);
+
+		expect(items.map((item) => item.type)).toEqual(["message", "message"]);
+		expect(items[1]?.type === "message" && items[1].message.id).toBe(
+			"streaming",
+		);
+	});
+
+	it("keeps a submit_and_exit report and drops its surrounding tool calls", () => {
+		const submit = makeTool("submit", 3_000, {
+			toolName: "submit_and_exit",
+			input: { summary: "Weekly report." },
+			result: { ok: true },
+		});
+		const items = collapseCompact([
+			makeMessage({ id: "u1", role: "user", content: "go", createdAt: 1_000 }),
+			makeTool("t1", 2_000),
+			submit,
+			makeMessage({ id: "a1", content: "Done.", createdAt: 4_000 }),
+		]);
+
+		expect(items.map((item) => item.type)).toEqual([
+			"message",
+			"tools",
+			"message",
+		]);
+		const deliverables = items[1];
+		expect(
+			deliverables?.type === "tools"
+				? deliverables.messages.map((message) => message.id)
+				: [],
+		).toEqual(["submit"]);
+	});
+});
+
+function containerHasReasoning(items: ChatRenderItem[]): boolean {
+	return items.some(
+		(item) =>
+			item.type === "message" &&
+			item.reasoningMessages.some((message) => Boolean(message.reasoning)),
+	);
+}
+
 describe("buildPreviousTimestampMap", () => {
 	it("maps each message to the timestamp of the previous datable message", () => {
 		const first = makeMessage({ id: "first", createdAt: 100 });

@@ -12,6 +12,7 @@ import {
 import { Slider } from "@/components/ui/slider";
 import { useAccount } from "@/contexts/account-context";
 import { useFeatureFlags } from "@/hooks/use-feature-flags";
+import { useShowChatActivity } from "@/hooks/use-show-chat-activity";
 import {
 	DEFAULT_APP_FONT_SIZE,
 	isAppFontSize,
@@ -735,6 +736,7 @@ function GeneralSettingsContent() {
 	const [autoUpdateLoading, setAutoUpdateLoading] = useState(true);
 	const [autoUpdateSaving, setAutoUpdateSaving] = useState(false);
 	const [autoUpdateError, setAutoUpdateError] = useState<string | null>(null);
+	const { showChatActivity, setShowChatActivity } = useShowChatActivity();
 
 	useEffect(() => setAppIconLocation(appIconSurface(navigator.userAgent)), []);
 	useEffect(() => subscribeToAppFontSize(setFontSize), []);
@@ -858,6 +860,22 @@ function GeneralSettingsContent() {
 			/>
 			<section className="max-w-344">
 				<NotificationSettings />
+				<div className="flex py-4 items-center justify-between gap-5 border-b max-[720px]:flex-col max-[720px]:items-stretch max-[720px]:py-4">
+					<div className="flex flex-col gap-1">
+						<p className="text-base font-semibold text-foreground">
+							Show agent activity
+						</p>
+						<p className="text-sm text-muted-foreground">
+							Show thinking, tool calls, and step details in the chat window.
+							Turn off for a compact transcript of just prompts and answers.
+						</p>
+					</div>
+					<Switch
+						aria-label="Show agent activity"
+						checked={showChatActivity}
+						onCheckedChange={setShowChatActivity}
+					/>
+				</div>
 				<div className="flex py-4 items-center justify-between gap-5 border-b max-[720px]:flex-col max-[720px]:items-stretch max-[720px]:py-4">
 					<div className="flex flex-col gap-1">
 						<p className="text-base font-semibold text-foreground">Dark mode</p>
