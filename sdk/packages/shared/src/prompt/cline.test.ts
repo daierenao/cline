@@ -140,3 +140,12 @@ describe("buildClineSystemPrompt mode instructions", () => {
 		expect(prompt).toBe("You are a custom agent.");
 	});
 });
+
+describe("act mode verification guidance", () => {
+	it("tells the model to recheck counts and strict comparisons", () => {
+		const prompt = buildClineSystemPrompt({ ...BASE_OPTIONS, mode: "act" });
+		expect(prompt).toContain("recompute the total");
+		expect(prompt).toContain("A strict comparison excludes ties");
+		expect(prompt).toContain("3 > 3 is false");
+	});
+});

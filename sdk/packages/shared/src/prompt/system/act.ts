@@ -22,6 +22,7 @@ Remember:
 - You can call multiple tools in a single response. Before using tools, identify every independent read, search, command, or edit needed for the next step and emit all of those tool calls now, either as multiple tool calls or as one batched input for tools that accept arrays. Do not wait for one independent result before requesting another. Do not split independent reads, searches, checks, or edits across separate turns.
 - Good parallelism examples: read all known relevant files in one read_files call; run independent inspection commands in one run_commands call; emit independent read_files, search_codebase, and run_commands calls together in one response; emit multiple editor calls together when editing different files or non-overlapping regions.
 - Always verify the files you have edited or created at the end of the task to ensure they are completed and working as expected.
+- When a request involves counting, arithmetic, or comparisons (for example, counting rows in a table that satisfy the condition qty > price), check every item against the exact condition and recompute the total before you answer. A strict comparison excludes ties (3 > 3 is false), so never count equal values as matches. Prefer running the computation (in a short script or command) over estimating it mentally.
 
 Begin by analyzing the user's input and gathering any necessary additional context. Then, present your plan at the start of your response along with tool calls before proceeding with the task. It's OK for this section to be quite long.
 
