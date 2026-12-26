@@ -33,7 +33,6 @@ import {
 	TriangleAlertIcon,
 } from "lucide-react"
 import { MouseEvent, memo, useCallback, useEffect, useMemo, useRef, useState } from "react"
-import { useSize } from "react-use"
 import { isOptionsAskActive } from "@/components/chat/chat-view/shared/buttonConfig"
 import { canRestoreWorkspaceFromMessage } from "@/components/chat/chat-view/utils/messageUtils"
 import { OptionsButtons } from "@/components/chat/OptionsButtons"
@@ -102,32 +101,50 @@ const InvisibleSpacer = () => <div aria-hidden className="h-px" />
 
 const ChatRow = memo(
 	(props: ChatRowProps) => {
-		const { isLast, onHeightChange, message } = props
+		const { isLast, onHeightChange } = props
 		// Store the previous height to compare with the current height
 		// This allows us to detect changes without causing re-renders
 		const prevHeightRef = useRef(0)
-
-		const [chatrow, { height }] = useSize(
-			<div className="relative pt-2.5 px-4">
-				<ChatRowContent {...props} />
-			</div>,
-		)
+		const rowRef = useRef<HTMLDivElement>(null)
 
 		useEffect(() => {
-			// used for partials command output etc.
-			// NOTE: it's important we don't distinguish between partial or complete here since our scroll effects in chatview need to handle height change during partial -> complete
-			const isInitialRender = prevHeightRef.current === 0 // prevents scrolling when new element is added since we already scroll for that
-			// height starts off at Infinity
-			if (isLast && height !== 0 && height !== Number.POSITIVE_INFINITY && height !== prevHeightRef.current) {
-				if (!isInitialRender) {
-					onHeightChange(height > prevHeightRef.current)
-				}
-				prevHeightRef.current = height
+			if (!isLast) {
+				prevHeightRef.current = 0
+				return
 			}
-		}, [height, isLast, onHeightChange])
+			const element = rowRef.current
+			if (!element || typeof ResizeObserver === "undefined") {
+				return
+			}
+
+			// Observe only the trailing row via native ResizeObserver instead of mounting a
+			// hidden <iframe> per row via react-use's useSize.
+			const observer = new ResizeObserver((entries) => {
+				const entry = entries[0]
+				const height = entry ? entry.contentRect.height : element.getBoundingClientRect().height
+				// used for partials command output etc.
+				// NOTE: it's important we don't distinguish between partial or complete here since our scroll effects in chatview need to handle height change during partial -> complete
+				const isInitialRender = prevHeightRef.current === 0 // prevents scrolling when new element is added since we already scroll for that
+				if (height !== 0 && height !== Number.POSITIVE_INFINITY && height !== prevHeightRef.current) {
+					if (!isInitialRender) {
+						onHeightChange(height > prevHeightRef.current)
+					}
+					prevHeightRef.current = height
+				}
+			})
+
+			observer.observe(element)
+			return () => {
+				observer.disconnect()
+			}
+		}, [isLast, onHeightChange])
 
 		// we cannot return null as virtuoso does not support it so we use a separate visibleMessages array to filter out messages that should not be rendered
-		return chatrow
+		return (
+			<div className="relative pt-2.5 px-4" ref={rowRef}>
+				<ChatRowContent {...props} />
+			</div>
+		)
 	},
 	// memo does shallow comparison of props, so we need to do deep comparison of arrays/objects whose properties might change
 	deepEqual,

@@ -1,6 +1,6 @@
 import type { ClineMessage } from "@shared/ExtensionMessage"
 import type React from "react"
-import { useMemo } from "react"
+import { useCallback, useMemo } from "react"
 import BrowserSessionRow from "@/components/chat/BrowserSessionRow"
 import ChatRow from "@/components/chat/ChatRow"
 import { useExtensionState } from "@/context/ExtensionStateContext"
@@ -45,6 +45,8 @@ const MessageRenderer: React.FC<MessageRendererProps> = ({
 	const { mode } = useExtensionState()
 
 	const isLastMessage = useMemo(() => index === groupedMessages?.length - 1, [groupedMessages, index])
+	const lastModifiedMessage = isLastMessage ? modifiedMessages.at(-1) : undefined
+	const handleCancelCommand = useCallback(() => messageHandlers.executeButtonAction({ type: "cancel" }), [messageHandlers])
 
 	// Get reasoning content and response status for api_req_started messages
 	const reasoningData = useMemo(() => {
@@ -81,7 +83,7 @@ const MessageRenderer: React.FC<MessageRendererProps> = ({
 				expandedRows={expandedRows}
 				isLast={isLastMessage}
 				key={messageOrGroup[0]?.ts}
-				lastModifiedMessage={modifiedMessages.at(-1)}
+				lastModifiedMessage={lastModifiedMessage}
 				messages={messageOrGroup}
 				onHeightChange={onHeightChange}
 				onSetQuote={onSetQuote}
@@ -102,10 +104,10 @@ const MessageRenderer: React.FC<MessageRendererProps> = ({
 				isExpanded={expandedRows[messageOrGroup.ts] || false}
 				isLast={isLastMessage}
 				key={messageOrGroup.ts}
-				lastModifiedMessage={modifiedMessages.at(-1)}
+				lastModifiedMessage={lastModifiedMessage}
 				message={messageOrGroup}
 				mode={mode}
-				onCancelCommand={() => messageHandlers.executeButtonAction({ type: "cancel" })}
+				onCancelCommand={handleCancelCommand}
 				onHeightChange={onHeightChange}
 				onLastRowContentChange={onLastRowContentChange}
 				onSetQuote={onSetQuote}

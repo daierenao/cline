@@ -1,7 +1,7 @@
 import { sendShowWebviewEvent } from "@core/controller/ui/subscribeToShowWebview"
 import { WebviewProvider } from "@core/webview"
 import * as vscode from "vscode"
-import { handleGrpcRequest, handleGrpcRequestCancel } from "@/core/controller/grpc-handler"
+import { getRequestRegistry, handleGrpcRequest, handleGrpcRequestCancel } from "@/core/controller/grpc-handler"
 import { HostProvider } from "@/hosts/host-provider"
 import { ExtensionRegistryInfo } from "@/registry"
 import { telemetryService } from "@/services/telemetry"
@@ -21,6 +21,7 @@ export class VscodeWebviewProvider extends WebviewProvider implements vscode.Web
 
 	private webview?: vscode.WebviewView
 	private disposables: vscode.Disposable[] = []
+	private activeStreamingRequestIds = new Set<string>()
 	private hasResolvedView = false
 
 	override getWebviewUrl(path: string) {
@@ -174,12 +175,16 @@ export class VscodeWebviewProvider extends WebviewProvider implements vscode.Web
 		switch (message.type) {
 			case "grpc_request": {
 				if (message.grpc_request) {
+					if (message.grpc_request.is_streaming) {
+						this.activeStreamingRequestIds.add(message.grpc_request.request_id)
+					}
 					await handleGrpcRequest(this.controller, postMessageToWebview, message.grpc_request)
 				}
 				break
 			}
 			case "grpc_request_cancel": {
 				if (message.grpc_request_cancel) {
+					this.activeStreamingRequestIds.delete(message.grpc_request_cancel.request_id)
 					await handleGrpcRequestCancel(postMessageToWebview, message.grpc_request_cancel)
 				}
 				break
@@ -206,6 +211,16 @@ export class VscodeWebviewProvider extends WebviewProvider implements vscode.Web
 	 * when the user moves the view to the other sidebar).
 	 */
 	private disposeView() {
+		// Cancel streaming gRPC subscriptions tied to this view so stale responseStream
+		// closures do not accumulate across view moves, hides, or reloads.
+		if (this.activeStreamingRequestIds.size > 0) {
+			const requestRegistry = getRequestRegistry()
+			for (const requestId of this.activeStreamingRequestIds) {
+				requestRegistry.cancelRequest(requestId)
+			}
+			this.activeStreamingRequestIds.clear()
+		}
+
 		// WebviewView doesn't have a dispose method, it's managed by VSCode
 		// We just need to clean up our disposables
 		while (this.disposables.length) {

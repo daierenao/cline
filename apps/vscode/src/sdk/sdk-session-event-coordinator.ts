@@ -141,17 +141,17 @@ export class SdkSessionEventCoordinator {
 			}
 		}
 
-		// Post state when there are messages to ship OR when the turn ended. A clean turn end's
-		// `done` event carries no transcript message, yet the authoritative phase just changed to
-		// completed/awaiting_followup/error above; without posting here the webview would stay on
-		// the prior phase (footer stuck on the streaming/scroll state). The webview reducer gates
-		// turnState by seq, so an extra no-message post is safe.
-		if (
-			result.messages.length > 0 ||
-			result.sessionEnded ||
-			result.turnComplete ||
-			event.type === "pending_prompt_submitted"
-		) {
+		// Post state when there are non-partial messages to ship OR when the turn ended.
+		// Streaming partial updates (text/reasoning/command chunks) already flow incrementally
+		// over subscribeToPartialMessage via WebviewGrpcBridge; posting a full ExtensionState
+		// snapshot (which serializes the entire clineMessages transcript) on every chunk floods
+		// IPC and causes excessive memory/swap growth during long-context conversations.
+		// A clean turn end's `done` event carries no transcript message, yet the authoritative
+		// phase just changed to completed/awaiting_followup/error above; without posting here
+		// the webview would stay on the prior phase (footer stuck on the streaming/scroll state).
+		// The webview reducer gates turnState by seq, so an extra no-message post is safe.
+		const hasNonPartialMessage = result.messages.some((message) => !message.partial)
+		if (hasNonPartialMessage || result.sessionEnded || result.turnComplete || event.type === "pending_prompt_submitted") {
 			this.options.postStateToWebview().catch((err) => {
 				Logger.error("[SdkController] Failed to post state after event:", err)
 			})

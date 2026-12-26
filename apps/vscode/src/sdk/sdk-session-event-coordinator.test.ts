@@ -36,6 +36,39 @@ describe("SdkSessionEventCoordinator", () => {
 		expect(options.postStateToWebview).toHaveBeenCalledOnce()
 	})
 
+	it("skips full-state post for partial-only streaming updates while still emitting partial messages", async () => {
+		const partialMessage: ClineMessage = { ts: 1, type: "say", say: "text", text: "hel", partial: true }
+		const { coordinator, options, event } = makeCoordinator({
+			translation: {
+				messages: [partialMessage],
+				sessionEnded: false,
+				turnComplete: false,
+			},
+		})
+
+		await coordinator.handleSessionEvent(event)
+
+		expect(options.messages.appendAndEmit).toHaveBeenCalledWith([partialMessage], event)
+		expect(options.postStateToWebview).not.toHaveBeenCalled()
+	})
+
+	it("posts state when a mixed batch contains at least one finalized (non-partial) message", async () => {
+		const partialMessage: ClineMessage = { ts: 1, type: "say", say: "reasoning", text: "thinking", partial: true }
+		const finalMessage: ClineMessage = { ts: 2, type: "say", say: "text", text: "done", partial: false }
+		const { coordinator, options, event } = makeCoordinator({
+			translation: {
+				messages: [partialMessage, finalMessage],
+				sessionEnded: false,
+				turnComplete: false,
+			},
+		})
+
+		await coordinator.handleSessionEvent(event)
+
+		expect(options.messages.appendAndEmit).toHaveBeenCalledWith([partialMessage, finalMessage], event)
+		expect(options.postStateToWebview).toHaveBeenCalledOnce()
+	})
+
 	it("filters late completion messages after cancellation", async () => {
 		const { coordinator, options, event } = makeCoordinator({
 			activeSession: makeActiveSession({ isRunning: false }),

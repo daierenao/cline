@@ -30,13 +30,36 @@ import type { SessionEventListener } from "./sdk-message-coordinator"
  * method to push state updates that include the current task's messages
  * and task history. Without this, state updates would have empty messages.
  */
+export interface WebviewGrpcBridgeOptions {
+	/**
+	 * Minimum interval between partial-message IPC pushes for the same message `ts`.
+	 * Leading edge fires immediately; intermediate chunks coalesce to the latest snapshot
+	 * and flush on the trailing edge. Final (`!partial`) messages flush immediately.
+	 */
+	partialThrottleMs?: number
+}
+
 export class WebviewGrpcBridge {
+	private static readonly DEFAULT_PARTIAL_THROTTLE_MS = 50
 	/** Function to get the full ExtensionState from the controller */
 	private getStateFn?: () => Promise<import("@shared/ExtensionMessage").ExtensionState>
+	private readonly partialThrottleMs: number
+	private readonly pendingPartials = new Map<number, ClineMessage>()
+	private readonly partialTimers = new Map<number, ReturnType<typeof setTimeout>>()
 
-	constructor(_translatorState: MessageTranslatorState) {
+	constructor(_translatorState: MessageTranslatorState, options: WebviewGrpcBridgeOptions = {}) {
 		// translatorState is kept as a constructor param for API compatibility
 		// but translation is done in SdkController, not in the bridge
+		this.partialThrottleMs = options.partialThrottleMs ?? WebviewGrpcBridge.DEFAULT_PARTIAL_THROTTLE_MS
+	}
+
+	/** Cancel any pending coalesced partial-message flush timers. */
+	dispose(): void {
+		for (const timer of this.partialTimers.values()) {
+			clearTimeout(timer)
+		}
+		this.partialTimers.clear()
+		this.pendingPartials.clear()
 	}
 
 	/**
@@ -67,9 +90,16 @@ export class WebviewGrpcBridge {
 	 * clear streaming timestamps that the first translation used).
 	 */
 	private handleSessionEvent(messages: ClineMessage[], event: CoreSessionEvent): void {
-		// Push each translated message through the partial message stream
+		// Push each translated message through the partial message stream.
+		// Coalesce rapid partial updates for the same `ts` so high-throughput model
+		// streams do not flood Electron IPC with hundreds of full-text snapshots/sec.
 		for (const message of messages) {
-			this.pushPartialMessage(message)
+			if (message.partial === true && this.partialThrottleMs > 0) {
+				this.schedulePartialMessage(message)
+			} else {
+				this.clearPendingPartial(message.ts)
+				void this.pushPartialMessage(message)
+			}
 		}
 
 		// Check if we need to push a state update based on event type.
@@ -85,6 +115,42 @@ export class WebviewGrpcBridge {
 				Logger.error("[WebviewGrpcBridge] Failed to push state update:", err)
 			})
 		}
+	}
+
+	private schedulePartialMessage(message: ClineMessage): void {
+		const ts = message.ts
+		if (!this.partialTimers.has(ts)) {
+			// Leading edge: deliver the first chunk immediately, then coalesce subsequent
+			// chunks arriving within the throttle window.
+			void this.pushPartialMessage(message)
+			this.armPartialCooldown(ts)
+			return
+		}
+		this.pendingPartials.set(ts, message)
+	}
+
+	private armPartialCooldown(ts: number): void {
+		const timer = setTimeout(() => {
+			this.partialTimers.delete(ts)
+			const pending = this.pendingPartials.get(ts)
+			if (!pending) {
+				return
+			}
+			this.pendingPartials.delete(ts)
+			void this.pushPartialMessage(pending)
+			this.armPartialCooldown(ts)
+		}, this.partialThrottleMs)
+		timer.unref?.()
+		this.partialTimers.set(ts, timer)
+	}
+
+	private clearPendingPartial(ts: number): void {
+		const timer = this.partialTimers.get(ts)
+		if (timer) {
+			clearTimeout(timer)
+			this.partialTimers.delete(ts)
+		}
+		this.pendingPartials.delete(ts)
 	}
 
 	/**

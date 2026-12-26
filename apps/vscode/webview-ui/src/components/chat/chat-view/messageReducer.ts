@@ -84,6 +84,79 @@ export function applyTurnState(state: ReplicaState, incoming: TurnState | undefi
 	return { ...state, turnState: incoming }
 }
 
+function findLastIndexByTs(messages: ClineMessage[], ts: number): number {
+	for (let i = messages.length - 1; i >= 0; i--) {
+		if (messages[i].ts === ts) {
+			return i
+		}
+	}
+	return -1
+}
+
+/**
+ * Merge a batch of same-epoch incoming messages into `state` in a single O(N) pass.
+ * Allocates at most one copy of `messages` and `seqByTs`, and skips stamped messages
+ * whose `seq` matches or lags what is already applied so unchanged historical messages
+ * keep their existing object references.
+ */
+function mergeSameEpochMessages(state: ReplicaState, incomingMessages: ClineMessage[]): ReplicaState {
+	let current = state
+	let messages: ClineMessage[] | undefined
+	let seqByTs: Map<number, number> | undefined
+	let indexByTs: Map<number, number> | undefined
+
+	const ensureMutable = () => {
+		if (!messages) {
+			messages = [...current.messages]
+			seqByTs = new Map(current.seqByTs)
+			indexByTs = new Map<number, number>()
+			for (let i = 0; i < messages.length; i++) {
+				indexByTs.set(messages[i].ts, i)
+			}
+		}
+	}
+
+	for (const incoming of incomingMessages) {
+		const incomingEpoch = epochOf(incoming)
+		if (incomingEpoch < current.epoch) {
+			continue
+		}
+		if (incomingEpoch > current.epoch) {
+			if (messages && seqByTs) {
+				current = { ...current, messages, seqByTs }
+				messages = undefined
+				seqByTs = undefined
+				indexByTs = undefined
+			}
+			current = applyMessage(current, incoming)
+			continue
+		}
+
+		const activeSeqByTs = seqByTs ?? current.seqByTs
+		const incomingSeq = seqOf(incoming)
+		const existingSeq = activeSeqByTs.get(incoming.ts)
+		if (existingSeq !== undefined && (incomingSeq < existingSeq || (incomingSeq > 0 && incomingSeq === existingSeq))) {
+			continue
+		}
+
+		ensureMutable()
+		const existingIndex = indexByTs!.get(incoming.ts)
+		if (existingIndex !== undefined) {
+			messages![existingIndex] = incoming
+			seqByTs!.set(incoming.ts, Math.max(existingSeq ?? 0, incomingSeq))
+		} else {
+			indexByTs!.set(incoming.ts, messages!.length)
+			messages!.push(incoming)
+			seqByTs!.set(incoming.ts, incomingSeq)
+		}
+	}
+
+	if (messages && seqByTs) {
+		return { ...current, messages, seqByTs }
+	}
+	return current
+}
+
 /**
  * Apply one incoming ClineMessage (from the partial-message stream OR from within a state
  * snapshot). Returns the same state object when the message is stale/ignored, or a new state
@@ -124,25 +197,26 @@ export function applyMessage(state: ReplicaState, incoming: ClineMessage): Repli
 	}
 
 	// Same epoch: merge by ts, keep highest seq.
+	const incomingSeq = seqOf(incoming)
 	const existingSeq = state.seqByTs.get(incoming.ts)
-	const index = state.messages.findIndex((m) => m.ts === incoming.ts)
+	if (existingSeq !== undefined && (incomingSeq < existingSeq || (incomingSeq > 0 && incomingSeq === existingSeq))) {
+		return state
+	}
+
+	const index = findLastIndexByTs(state.messages, incoming.ts)
 
 	if (index !== -1) {
-		// A copy of this ts already exists. Keep ours unless the incoming is at least as fresh.
-		if (existingSeq !== undefined && seqOf(incoming) < existingSeq) {
-			return state
-		}
 		const messages = [...state.messages]
 		messages[index] = incoming
-		const seqByTs = new Map(state.seqByTs)
-		seqByTs.set(incoming.ts, Math.max(existingSeq ?? 0, seqOf(incoming)))
+		const nextSeq = Math.max(existingSeq ?? 0, incomingSeq)
+		const seqByTs = existingSeq === nextSeq ? state.seqByTs : new Map(state.seqByTs).set(incoming.ts, nextSeq)
 		return { ...state, messages, seqByTs }
 	}
 
 	// New ts at the current epoch — append.
 	const messages = [...state.messages, incoming]
 	const seqByTs = new Map(state.seqByTs)
-	seqByTs.set(incoming.ts, seqOf(incoming))
+	seqByTs.set(incoming.ts, incomingSeq)
 	return { ...state, messages, seqByTs }
 }
 
@@ -186,12 +260,9 @@ export function applyStateSnapshot(
 	// arrived first, so apply it that way, then re-merge the partials already held for this
 	// epoch (they may be fresher than the snapshot's copies).
 	if (state.transcriptCarriedForward) {
-		let next = resetTo(snapshotEpoch, snapshotMessages, snapshotVersion, state.turnState)
-		for (const message of state.messages) {
-			if (epochOf(message) === snapshotEpoch) {
-				next = applyMessage(next, message)
-			}
-		}
+		const base = resetTo(snapshotEpoch, snapshotMessages, snapshotVersion, state.turnState)
+		const carried = state.messages.filter((message) => epochOf(message) === snapshotEpoch)
+		const next = carried.length > 0 ? mergeSameEpochMessages(base, carried) : base
 		return applyTurnState(next, snapshotTurnState)
 	}
 	if (snapshotVersion !== 0 && snapshotVersion <= state.stateVersion) {
@@ -200,11 +271,8 @@ export function applyStateSnapshot(
 		return applyTurnState(state, snapshotTurnState)
 	}
 
-	// Merge each message; never shrink the transcript for the same task/epoch.
-	let next = state
-	for (const message of snapshotMessages) {
-		next = applyMessage(next, message)
-	}
+	// Merge each message in a single O(N) pass; never shrink the transcript for the same task/epoch.
+	let next = mergeSameEpochMessages(state, snapshotMessages)
 	if (snapshotVersion > next.stateVersion) {
 		next = next === state ? { ...state } : next
 		next.stateVersion = snapshotVersion

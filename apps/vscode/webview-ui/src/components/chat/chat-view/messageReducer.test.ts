@@ -264,4 +264,54 @@ describe("messageReducer — deterministic", () => {
 			expect(s.turnState).toEqual({ phase: "error", seq: 12 })
 		})
 	})
+
+	describe("messageReducer — long-context reference stability and O(N) snapshot merges", () => {
+		it("returns the exact same state when receiving a duplicate stamped message", () => {
+			let s = createReplicaState()
+			const original = msg(1, 5, 1, false, "hello")
+			s = applyMessage(s, original)
+			const duplicate = msg(1, 5, 1, false, "hello")
+			const next = applyMessage(s, duplicate)
+			expect(next).toBe(s)
+			expect(next.messages[0]).toBe(original)
+		})
+
+		it("preserves unchanged message object and array references on redundant snapshots", () => {
+			let s = createReplicaState()
+			const initial = [msg(1, 1, 1, false, "m1"), msg(2, 2, 1, false, "m2"), msg(3, 3, 1, false, "m3")]
+			s = applyStateSnapshot(s, initial, 1, 10)
+			const prevMessagesRef = s.messages
+			const prevFirstRef = s.messages[0]
+
+			// Newer snapshot version carrying newly parsed copies with identical per-message seqs
+			const snapshotCopies = [msg(1, 1, 1, false, "m1"), msg(2, 2, 1, false, "m2"), msg(3, 3, 1, false, "m3")]
+			const next = applyStateSnapshot(s, snapshotCopies, 1, 11)
+			expect(next.messages).toBe(prevMessagesRef)
+			expect(next.messages[0]).toBe(prevFirstRef)
+			expect(next.stateVersion).toBe(11)
+		})
+
+		it("preserves historical message object references when only the tail message updates in a large transcript", () => {
+			const count = 2000
+			const initial: ClineMessage[] = []
+			for (let i = 1; i <= count; i++) {
+				initial.push(msg(i, i, 1, false, `message-${i}`))
+			}
+			const s = applyStateSnapshot(createReplicaState(), initial, 1, count)
+			const firstRef = s.messages[0]
+			const middleRef = s.messages[1000]
+
+			// Snapshot with fresh JSON-parsed copies of all 2000 messages, only the last one updated + 1 new message
+			const nextSnapshot = initial.map((m) => ({ ...m }))
+			nextSnapshot[count - 1] = msg(count, count + 1, 1, false, "updated-tail")
+			nextSnapshot.push(msg(count + 1, count + 2, 1, false, "appended"))
+
+			const next = applyStateSnapshot(s, nextSnapshot, 1, count + 2)
+			expect(next.messages).toHaveLength(count + 1)
+			expect(next.messages[0]).toBe(firstRef)
+			expect(next.messages[1000]).toBe(middleRef)
+			expect(next.messages[count - 1].text).toBe("updated-tail")
+			expect(next.messages[count].text).toBe("appended")
+		})
+	})
 })
